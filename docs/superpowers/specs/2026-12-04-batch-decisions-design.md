@@ -129,7 +129,8 @@ keywords, and the publisher/analyzer keywords the backend already merges.
   reporting stays per slot.
 - Only the batch endpoint accepts per-slot keywords: they live in a batch-only
   placement serializer, not in the shared `AdPlacementSerializer`, so POST
-  `/decision/` does not silently accept a field it ignores.
+  `/decision/` keeps ignoring a `keywords` key inside a placement (DRF drops
+  unknown fields).
 
 Examples:
 
