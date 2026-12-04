@@ -1126,6 +1126,109 @@ class AdDecisionsApiTests(BaseApiTest):
         self.assertIn("id", items[0])
         self.assertEqual(items[1], {"div_id": "b"})
 
+    def target_flights_by_city(self):
+        self.flight.targeting_parameters = {"include_keywords": ["paris"]}
+        self.flight.save()
+        self.flight2.targeting_parameters = {"include_keywords": ["lyon"]}
+        self.flight2.save()
+
+    def test_get_placement_keywords(self):
+        self.target_flights_by_city()
+        params = self.query_params.copy()
+        params["placement_keywords"] = "lyon|paris"
+
+        for _ in range(10):
+            items = self.decisions(self.client.get(self.url, params))
+            self.assertEqual(items[0]["id"], "ad2-slug")
+            self.assertEqual(items[1]["id"], "ad-slug")
+
+        offer = Offer.objects.filter(div_id="a").first()
+        self.assertIn("lyon", offer.keywords)
+        self.assertNotIn("paris", offer.keywords)
+
+    def test_post_placement_keywords(self):
+        self.target_flights_by_city()
+        data = self.data.copy()
+        data["placements"] = [
+            {"div_id": "a", "ad_type": self.ad_type.slug, "keywords": ["lyon"]},
+            {"div_id": "b", "ad_type": self.ad_type.slug, "keywords": ["paris"]},
+        ]
+
+        for _ in range(10):
+            items = self.decisions(
+                self.client.post(
+                    self.url, json.dumps(data), content_type="application/json"
+                )
+            )
+            self.assertEqual(items[0]["id"], "ad2-slug")
+            self.assertEqual(items[1]["id"], "ad-slug")
+
+    def test_page_and_slot_keywords_combine(self):
+        self.target_flights_by_city()
+        params = self.query_params.copy()
+        params["keywords"] = "lyon"
+        params["placement_keywords"] = "|paris"
+
+        items = self.decisions(self.client.get(self.url, params))
+        self.assertEqual(items[0]["id"], "ad2-slug")
+        offer = Offer.objects.get(div_id="b")
+        self.assertIn("lyon", offer.keywords)
+        self.assertIn("paris", offer.keywords)
+
+    def test_untargeted_flight_shows_once(self):
+        self.flight.targeting_parameters = {"include_keywords": ["paris"]}
+        self.flight.save()
+        params = self.query_params.copy()
+        params["div_ids"] = "a|b|c"
+        params["ad_types"] = "|".join([self.ad_type.slug] * 3)
+        params["placement_keywords"] = "paris|lyon|"
+
+        shown_flight_ids = set()
+        for _ in range(20):
+            items = self.decisions(self.client.get(self.url, params))
+            flight_ids = [self.flight_id(item) for item in items if "id" in item]
+            self.assertEqual(len(flight_ids), len(set(flight_ids)))
+            shown_flight_ids.update(flight_ids)
+
+        # The paris-targeted flight is only eligible through slot a's keywords
+        self.assertIn(self.flight.pk, shown_flight_ids)
+
+    def test_placement_keywords_ignored_without_allow_api_keywords(self):
+        self.target_flights_by_city()
+        self.publisher.allow_api_keywords = False
+        self.publisher.save()
+        params = self.query_params.copy()
+        params["placement_keywords"] = "lyon|paris"
+
+        items = self.decisions(self.client.get(self.url, params))
+        self.assertEqual(items, [{"div_id": "a"}, {"div_id": "b"}])
+
+    def test_placement_keywords_parsing(self):
+        self.target_flights_by_city()
+        params = self.query_params.copy()
+        params["placement_keywords"] = " LYON , |Paris||extra|"
+
+        items = self.decisions(self.client.get(self.url, params))
+        self.assertEqual(items[0]["id"], "ad2-slug")
+        self.assertEqual(items[1]["id"], "ad-slug")
+
+    def test_single_decision_ignores_placement_keywords(self):
+        self.target_flights_by_city()
+        data = self.data.copy()
+        data["keywords"] = ["paris"]
+        data["placements"] = [
+            {"div_id": "a", "ad_type": self.ad_type.slug, "keywords": ["lyon"]}
+        ]
+
+        for _ in range(10):
+            resp = self.client.post(
+                reverse("api:decision"),
+                json.dumps(data),
+                content_type="application/json",
+            )
+            self.assertEqual(resp.status_code, 200, resp.content)
+            self.assertEqual(resp.json()["id"], "ad-slug")
+
     @override_settings(
         CORS_ALLOW_ALL_ORIGINS=False,
         CORS_ALLOWED_ORIGINS=["https://www.example.com"],
