@@ -31,6 +31,7 @@ from ..utils import parse_date_string
 from .mixins import GeoIpMixin
 from .permissions import AdDecisionPermission
 from .serializers import AdDecisionSerializer
+from .serializers import AdDecisionsSerializer
 from .serializers import AdvertisementSerializer
 from .serializers import AdvertiserSerializer
 from .serializers import FlightSerializer
@@ -170,11 +171,13 @@ class AdDecisionView(GeoIpMixin, APIView):
         forced=False,
         paid_eligible=False,
         rotations=1,
+        sticky=True,
     ):
         """
         Wrap `offer_ad` with the placement for the publisher.
 
         Data passed to `offer_ad` is cached for use on the View & Click tracking.
+        When ``sticky`` is false, sticky ad decisions are neither read nor stored.
         """
         if placement:
             ad_type_slug = placement.get("ad_type")
@@ -185,7 +188,8 @@ class AdDecisionView(GeoIpMixin, APIView):
 
         # Check if this client should get a sticky ad decision
         data = None
-        if publisher.cache_ads and ad_type_slug:
+        use_sticky_cache = sticky and publisher.cache_ads and ad_type_slug
+        if use_sticky_cache:
             cache_key = self._sticky_decision_cache_key(publisher, ad_type_slug)
             data = cache.get(cache_key)
 
@@ -221,7 +225,7 @@ class AdDecisionView(GeoIpMixin, APIView):
                 div_id,
                 keywords,
             )
-            if publisher.cache_ads:
+            if use_sticky_cache:
                 duration = (
                     publisher.cache_ads_duration
                     or settings.ADSERVER_STICKY_DECISION_DURATION
@@ -254,6 +258,10 @@ class AdDecisionView(GeoIpMixin, APIView):
 
         List fields are passed as pipe (|) separated.
         """
+        return self.decision(request, self._query_params_to_data(request))
+
+    def _query_params_to_data(self, request):
+        """Convert the GET query parameters into the data the serializer expects."""
         data = request.query_params.dict()
 
         placements = []
@@ -274,7 +282,7 @@ class AdDecisionView(GeoIpMixin, APIView):
             placements.append(placement)
 
         data["placements"] = placements
-        return self.decision(request, data)
+        return data
 
     def post(self, request):
         """
@@ -299,53 +307,21 @@ class AdDecisionView(GeoIpMixin, APIView):
         serializer = AdDecisionSerializer(data=data)
 
         if serializer.is_valid():
-            publisher = serializer.validated_data["publisher"]
-            self.check_object_permissions(request, publisher)
-            url = serializer.validated_data.get("url")
-            keywords = serializer.validated_data.get("keywords")
-            campaign_types = serializer.validated_data.get("campaign_types")
-            rotations = serializer.validated_data.get("rotations", 1)
-
-            forced = False
-            paid_eligible = False
-
-            # Ignore keywords from the API for certain publishers
-            if not publisher.allow_api_keywords:
-                keywords = []
-
-            if rotations > 1:
-                log.info(
-                    "Ad rotation. rotations=%s, publisher=%s, url=%s,",
-                    rotations,
-                    publisher.slug,
-                    url,
-                )
-
-            if serializer.validated_data.get(
-                "force_ad"
-            ) or serializer.validated_data.get("force_campaign"):
-                forced = True
-
-            if (
-                not forced
-                and publisher.allow_paid_campaigns
-                and (not campaign_types or PAID_CAMPAIGN in campaign_types)
-            ):
-                paid_eligible = True
+            options = self._decision_options(request, serializer.validated_data)
 
             backend = get_ad_decision_backend()(
                 # Required parameters
                 request=request,
                 placements=serializer.validated_data["placements"],
-                publisher=publisher,
+                publisher=options["publisher"],
                 # Optional parameters
-                keywords=keywords,
-                campaign_types=campaign_types,
-                url=url,
+                keywords=options["keywords"],
+                campaign_types=options["campaign_types"],
+                url=options["url"],
                 placement_index=serializer.validated_data.get("placement_index"),
                 # Debugging parameters
-                ad_slug=serializer.validated_data.get("force_ad"),
-                campaign_slug=serializer.validated_data.get("force_campaign"),
+                ad_slug=options["ad_slug"],
+                campaign_slug=options["campaign_slug"],
             )
             ad, placement = backend.get_ad_and_placement()
 
@@ -353,17 +329,210 @@ class AdDecisionView(GeoIpMixin, APIView):
                 self._prepare_response(
                     ad=ad,
                     placement=placement,
-                    publisher=publisher,
+                    publisher=options["publisher"],
                     # We need backend.keywords here to get the combined publisher/user/analyzer keywords
                     keywords=backend.keywords,
-                    url=url,
-                    forced=forced,
-                    paid_eligible=paid_eligible,
-                    rotations=rotations,
+                    url=options["url"],
+                    forced=options["forced"],
+                    paid_eligible=options["paid_eligible"],
+                    rotations=options["rotations"],
                 )
             )
 
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    def _decision_options(self, request, validated_data):
+        """
+        Resolve the options shared by every ad decision of this request.
+
+        Also checks that the requester may request ads for this publisher.
+        """
+        publisher = validated_data["publisher"]
+        self.check_object_permissions(request, publisher)
+        url = validated_data.get("url")
+        keywords = validated_data.get("keywords")
+        campaign_types = validated_data.get("campaign_types")
+        rotations = validated_data.get("rotations", 1)
+        ad_slug = validated_data.get("force_ad")
+        campaign_slug = validated_data.get("force_campaign")
+
+        # Ignore keywords from the API for certain publishers
+        if not publisher.allow_api_keywords:
+            keywords = []
+
+        if rotations > 1:
+            log.info(
+                "Ad rotation. rotations=%s, publisher=%s, url=%s,",
+                rotations,
+                publisher.slug,
+                url,
+            )
+
+        forced = bool(ad_slug or campaign_slug)
+        paid_eligible = bool(
+            not forced
+            and publisher.allow_paid_campaigns
+            and (not campaign_types or PAID_CAMPAIGN in campaign_types)
+        )
+
+        return {
+            "publisher": publisher,
+            "url": url,
+            "keywords": keywords,
+            "campaign_types": campaign_types,
+            "rotations": rotations,
+            "ad_slug": ad_slug,
+            "campaign_slug": campaign_slug,
+            "forced": forced,
+            "paid_eligible": paid_eligible,
+        }
+
+
+class AdDecisionsView(AdDecisionView):
+    """
+    Make one ad decision per slot of a page, never showing the same flight twice.
+
+    This is the batch version of :http:get:`/api/v1/decision/`.
+    Where ``/api/v1/decision/`` treats its placements as alternatives for a single ad,
+    each placement here is one slot on the page that gets its own ad.
+    Slots are filled in request order: a flight chosen for a slot is excluded
+    for the following slots. When no other flight is eligible for a slot,
+    another ad of an already chosen flight is used, but the same ad is never
+    shown twice. When no such ad remains either, the slot is left empty.
+
+    Each filled slot is a regular offer with its own nonce, view URL and click URL,
+    and each empty slot is recorded as an empty offer,
+    exactly as separate ``/api/v1/decision/`` requests would be.
+
+    .. http:get:: /api/v1/decisions/
+
+        Request one ad per slot for a specific publisher.
+
+        The parameters and permissions are the same as :http:get:`/api/v1/decision/`
+        with these differences:
+
+        :<json string div_ids: **Required**. A ``|`` delimited string of on-page ids,
+            one per slot. They must be unique.
+            The number and order must correspond to the ``ad_types``.
+        :<json string ad_types: **Required**. A ``|`` delimited string of ad types,
+            one per slot.
+        :<json string priorities: An optional ``|`` delimited string of priorities,
+            one per slot. A priority does not change the order in which slots are filled:
+            slots are always filled in request order,
+            so put the most important slot first.
+
+        The ``placement_index`` parameter is ignored: the index of each slot is used instead.
+        Sticky ad decisions (``Publisher.cache_ads``) are not applied to batch decisions.
+        A page that refreshes its ads must request all its slots again in one request,
+        otherwise the refreshed slot cannot avoid the flights shown in the other slots.
+
+        :>json array decisions: One result per requested slot, in request order.
+            A filled slot has the same fields as a :http:get:`/api/v1/decision/` response.
+            An empty slot only has its ``div_id``.
+
+        An example::
+
+            # Request
+            {
+                "div_ids": "slot-1|slot-2",
+                "ad_types": "image-v1|image-v1",
+            }
+
+            # Response
+            {
+                "decisions": [
+                    {"div_id": "slot-1", "id": "ad-slug-1", "html": "...", ...},
+                    {"div_id": "slot-2"}
+                ]
+            }
+
+    .. http:post:: /api/v1/decisions/
+
+        Authentication is required for this endpoint.
+
+        The POST version takes the same data as :http:post:`/api/v1/decision/`
+        except that each item of ``placements`` is one slot that gets its own ad.
+        The response is the same as the GET request above.
+
+        An example::
+
+            {
+                "publisher": "your-publisher",
+                "placements": [
+                    {"div_id": "slot-1", "ad_type": "image-v1"},
+                    {"div_id": "slot-2", "ad_type": "image-v1"}
+                ],
+                "keywords": ["python"]
+            }
+
+    At most ``ADSERVER_DECISIONS_MAX_PLACEMENTS`` slots (10 by default)
+    can be requested at once.
+    """
+
+    def decision(self, request, data):
+        """
+        Make one ad decision per slot, excluding the flights already chosen.
+
+        :param request: the HTTP request
+        :param data: data needed for the decisions (query params, post data, etc.)
+        :return: A dict with a ``decisions`` list holding one result per slot
+        """
+        serializer = AdDecisionsSerializer(data=data)
+        if not serializer.is_valid():
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+        options = self._decision_options(request, serializer.validated_data)
+        backend_class = get_ad_decision_backend()
+
+        used_flight_ids = set()
+        used_ad_ids = set()
+        decisions = []
+
+        for index, slot in enumerate(serializer.validated_data["placements"]):
+            backend_kwargs = {
+                "request": request,
+                "placements": [slot],
+                "publisher": options["publisher"],
+                "keywords": options["keywords"],
+                "campaign_types": options["campaign_types"],
+                "url": options["url"],
+                "placement_index": index,
+                "ad_slug": options["ad_slug"],
+                "campaign_slug": options["campaign_slug"],
+            }
+
+            # First choice: a flight not shown in any previous slot
+            backend = backend_class(
+                exclude_flights=used_flight_ids,
+                exclude_ads=used_ad_ids,
+                **backend_kwargs,
+            )
+            ad, _ = backend.get_ad_and_placement()
+
+            if not ad and used_flight_ids:
+                # Fallback: another ad of an already chosen flight, never the same ad
+                backend = backend_class(exclude_ads=used_ad_ids, **backend_kwargs)
+                ad, _ = backend.get_ad_and_placement()
+
+            if ad:
+                used_flight_ids.add(ad.flight_id)
+                used_ad_ids.add(ad.pk)
+
+            result = self._prepare_response(
+                ad=ad,
+                placement=slot,
+                publisher=options["publisher"],
+                # Combined publisher/user/analyzer keywords for this slot
+                keywords=backend.keywords,
+                url=options["url"],
+                forced=options["forced"],
+                paid_eligible=options["paid_eligible"],
+                rotations=options["rotations"],
+                sticky=False,
+            )
+            decisions.append(result or {"div_id": slot["div_id"]})
+
+        return Response({"decisions": decisions})
 
 
 class AdvertiserViewSet(viewsets.ReadOnlyModelViewSet):
