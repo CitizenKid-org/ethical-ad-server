@@ -1369,3 +1369,72 @@ class DecisionEngineTests(TestCase):
             self.assertEqual(
                 self.probabilistic_backend.select_flight(), community_takeover_flight
             )
+
+    def test_exclude_flights(self):
+        for backend_class in (AdvertisingEnabledBackend, ProbabilisticFlightBackend):
+            backend = backend_class(
+                request=self.request,
+                placements=self.placements,
+                publisher=self.publisher,
+                exclude_flights=[self.include_flight.pk],
+            )
+            self.assertNotIn(self.include_flight, list(backend.get_candidate_flights()))
+            for _ in range(10):
+                ad, _ = backend.get_ad_and_placement()
+                self.assertEqual(ad, self.advertisement3)
+
+    def test_exclude_all_flights(self):
+        backend = ProbabilisticFlightBackend(
+            request=self.request,
+            placements=self.placements,
+            publisher=self.publisher,
+            exclude_flights=[self.include_flight.pk, self.basic_flight.pk],
+        )
+        ad, _ = backend.get_ad_and_placement()
+        self.assertIsNone(ad)
+
+    def test_exclude_ads(self):
+        advertisement4 = get(
+            Advertisement,
+            slug="ad4-slug",
+            link="http://example.com",
+            live=True,
+            image=None,
+            flight=self.basic_flight,
+        )
+        advertisement4.ad_types.add(self.ad_type)
+
+        for backend_class in (AdvertisingEnabledBackend, ProbabilisticFlightBackend):
+            backend = backend_class(
+                request=self.request,
+                placements=self.placements,
+                publisher=self.publisher,
+                exclude_flights=[self.include_flight.pk],
+                exclude_ads=[self.advertisement3.pk],
+            )
+            for _ in range(10):
+                ad, _ = backend.get_ad_and_placement()
+                self.assertEqual(ad, advertisement4)
+
+    def test_exclude_ads_drops_flight_without_remaining_ads(self):
+        backend = ProbabilisticFlightBackend(
+            request=self.request,
+            placements=self.placements,
+            publisher=self.publisher,
+            exclude_ads=[self.advertisement1.pk],
+        )
+        self.assertNotIn(self.include_flight, list(backend.get_candidate_flights()))
+        for _ in range(10):
+            ad, _ = backend.get_ad_and_placement()
+            self.assertEqual(ad, self.advertisement3)
+
+    def test_exclude_flights_with_forced_ad(self):
+        backend = ProbabilisticFlightBackend(
+            request=self.request,
+            placements=self.placements,
+            publisher=self.publisher,
+            ad_slug=self.advertisement1.slug,
+            exclude_flights=[self.include_flight.pk],
+        )
+        ad, _ = backend.get_ad_and_placement()
+        self.assertIsNone(ad)

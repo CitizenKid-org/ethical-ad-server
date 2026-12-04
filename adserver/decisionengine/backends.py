@@ -119,6 +119,11 @@ class BaseAdDecisionBackend:
         self.ad_slug = kwargs.get("ad_slug")
         self.campaign_slug = kwargs.get("campaign_slug")
 
+        # Flights and ads that must not be chosen (primary keys).
+        # Used to avoid showing the same flight or ad twice on one page.
+        self.exclude_flight_ids = set(kwargs.get("exclude_flights") or [])
+        self.exclude_ad_ids = set(kwargs.get("exclude_ads") or [])
+
         self.niche_weights = None
 
     def get_analyzer_keywords(self):
@@ -258,15 +263,19 @@ class AdvertisingEnabledBackend(BaseAdDecisionBackend):
 
             # Ensure there's a live ad of the chosen types for each flight
             # With production data, this seemed to outperform a "distinct" query.
+            ads_filter = models.Q(
+                advertisements__ad_types__slug__in=self.ad_types,
+                advertisements__live=True,
+            )
+            if self.exclude_ad_ids:
+                # A flight whose only eligible ads are excluded is not a candidate
+                ads_filter &= ~models.Q(advertisements__in=self.exclude_ad_ids)
             flights = flights.annotate(
-                num_ads=models.Count(
-                    "advertisements",
-                    filter=models.Q(
-                        advertisements__ad_types__slug__in=self.ad_types,
-                        advertisements__live=True,
-                    ),
-                )
+                num_ads=models.Count("advertisements", filter=ads_filter)
             ).filter(num_ads__gt=0)
+
+        if self.exclude_flight_ids:
+            flights = flights.exclude(pk__in=self.exclude_flight_ids)
 
         # Ensure we prefetch necessary data so it doesn't result in N queries for each flight
         return flights.select_related("campaign")
@@ -344,11 +353,13 @@ class AdvertisingEnabledBackend(BaseAdDecisionBackend):
         if not flight:
             return None
 
-        return (
-            flight.advertisements.filter(live=True, ad_types__slug__in=self.ad_types)
-            .order_by("?")
-            .first()
+        candidate_ads = flight.advertisements.filter(
+            live=True, ad_types__slug__in=self.ad_types
         )
+        if self.exclude_ad_ids:
+            candidate_ads = candidate_ads.exclude(pk__in=self.exclude_ad_ids)
+
+        return candidate_ads.order_by("?").first()
 
     def get_ad_and_placement(self):
         flight = self.select_flight()
@@ -604,6 +615,9 @@ class ProbabilisticFlightBackend(AdvertisingEnabledBackend):
             candidate_ads = flight.advertisements.filter(
                 live=True, ad_types__slug__in=self.ad_types
             )
+
+        if self.exclude_ad_ids:
+            candidate_ads = candidate_ads.exclude(pk__in=self.exclude_ad_ids)
 
         candidate_ads = candidate_ads.select_related(
             "flight", "flight__campaign", "flight__campaign__advertiser"
