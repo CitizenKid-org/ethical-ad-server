@@ -420,6 +420,13 @@ class AdDecisionsView(AdDecisionView):
             one per slot. A priority does not change the order in which slots are filled:
             slots are always filled in request order,
             so put the most important slot first.
+        :<json string keywords: An optional ``|`` delimited string of keywords
+            that apply to every slot.
+        :<json string placement_keywords: Optional keywords for each slot,
+            added to the page ``keywords``. Slots are ``|`` delimited, in slot order,
+            and the keywords of one slot are ``,`` delimited
+            (eg. ``strasbourg|paris,lyon|`` for 3 slots, the last one without keywords).
+            Entries beyond the number of slots are ignored.
 
         The ``placement_index`` parameter is ignored: the index of each slot is used instead.
         Sticky ad decisions (``Publisher.cache_ads``) are not applied to batch decisions.
@@ -452,6 +459,7 @@ class AdDecisionsView(AdDecisionView):
 
         The POST version takes the same data as :http:post:`/api/v1/decision/`
         except that each item of ``placements`` is one slot that gets its own ad.
+        Each slot may have an optional ``keywords`` array, added to the page ``keywords``.
         The response is the same as the GET request above.
 
         An example::
@@ -459,7 +467,7 @@ class AdDecisionsView(AdDecisionView):
             {
                 "publisher": "your-publisher",
                 "placements": [
-                    {"div_id": "slot-1", "ad_type": "image-v1"},
+                    {"div_id": "slot-1", "ad_type": "image-v1", "keywords": ["docker"]},
                     {"div_id": "slot-2", "ad_type": "image-v1"}
                 ],
                 "keywords": ["python"]
@@ -468,6 +476,25 @@ class AdDecisionsView(AdDecisionView):
     At most ``ADSERVER_DECISIONS_MAX_PLACEMENTS`` slots (10 by default)
     can be requested at once.
     """
+
+    def get(self, request):
+        """
+        Batch decision API called via GET.
+
+        On top of the parameters of the single decision API,
+        ``placement_keywords`` holds the keywords of each slot.
+        """
+        data = self._query_params_to_data(request)
+
+        placement_keywords = request.query_params.get("placement_keywords", "")
+        for placement, slot_keywords in zip(
+            data["placements"], placement_keywords.split("|")
+        ):
+            keywords = [k for k in slot_keywords.split(",") if k.strip()]
+            if keywords:
+                placement["keywords"] = keywords
+
+        return self.decision(request, data)
 
     def decision(self, request, data):
         """
@@ -489,11 +516,17 @@ class AdDecisionsView(AdDecisionView):
         decisions = []
 
         for index, slot in enumerate(serializer.validated_data["placements"]):
+            # Slot keywords are added to the page keywords,
+            # and ignored like them when the publisher disallows API keywords
+            keywords = list(options["keywords"] or [])
+            if options["publisher"].allow_api_keywords:
+                keywords = list(dict.fromkeys(keywords + slot.get("keywords", [])))
+
             backend_kwargs = {
                 "request": request,
                 "placements": [slot],
                 "publisher": options["publisher"],
-                "keywords": options["keywords"],
+                "keywords": keywords,
                 "campaign_types": options["campaign_types"],
                 "url": options["url"],
                 "placement_index": index,

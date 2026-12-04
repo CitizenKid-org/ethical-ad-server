@@ -18,6 +18,17 @@ from ..models import Publisher
 
 log = logging.getLogger(__name__)  # noqa
 
+# API users may send more keywords than this, but keywords beyond this are ignored
+MAX_KEYWORDS = 20
+
+
+def normalize_keywords(keywords):
+    """Lowercase keywords, strip surrounding whitespace, drop blanks and keep the first 20."""
+    if not keywords:
+        return keywords
+
+    return [k.lower().strip() for k in keywords if k.strip()][:MAX_KEYWORDS]
+
 
 class AdPlacementSerializer(serializers.Serializer):
     """
@@ -116,15 +127,7 @@ class AdDecisionSerializer(serializers.Serializer):
         return publisher
 
     def validate_keywords(self, keywords):
-        # API users may send more than this, but keywords beyond this are ignored
-        MAX_KEYWORDS = 20
-
-        if keywords:
-            # Lowercase all the keywords and strip surrounding whitespace.
-            # Also, only take the first 20.
-            keywords = [k.lower().strip() for k in keywords if k.strip()][:MAX_KEYWORDS]
-
-        return keywords
+        return normalize_keywords(keywords)
 
     def validate_url(self, url):
         validator = URLValidator()
@@ -151,6 +154,21 @@ class AdDecisionSerializer(serializers.Serializer):
         return ip
 
 
+class AdDecisionsPlacementSerializer(AdPlacementSerializer):
+    """
+    De-serializes one slot of a batch ad decision request.
+
+    A slot may add its own keywords to the keywords of the page.
+    """
+
+    keywords = serializers.ListField(
+        child=serializers.CharField(allow_blank=True), max_length=100, required=False
+    )
+
+    def validate_keywords(self, keywords):
+        return normalize_keywords(keywords)
+
+
 class AdDecisionsSerializer(AdDecisionSerializer):
     """
     De-serializes a batch ad decision request.
@@ -158,6 +176,8 @@ class AdDecisionsSerializer(AdDecisionSerializer):
     Unlike ``AdDecisionSerializer`` where placements are alternatives for one ad,
     each placement here is one slot on the page that gets its own ad.
     """
+
+    placements = AdDecisionsPlacementSerializer(many=True)
 
     def validate_placements(self, placements):
         placements = super().validate_placements(placements)
