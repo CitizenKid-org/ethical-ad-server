@@ -2,6 +2,7 @@
 
 import logging
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import URLValidator
 from django.core.validators import validate_ipv46_address
@@ -148,6 +149,30 @@ class AdDecisionSerializer(serializers.Serializer):
             raise serializers.ValidationError("Invalid IPv4 or IPv6 address")
 
         return ip
+
+
+class AdDecisionsSerializer(AdDecisionSerializer):
+    """
+    De-serializes a batch ad decision request.
+
+    Unlike ``AdDecisionSerializer`` where placements are alternatives for one ad,
+    each placement here is one slot on the page that gets its own ad.
+    """
+
+    def validate_placements(self, placements):
+        placements = super().validate_placements(placements)
+
+        max_placements = settings.ADSERVER_DECISIONS_MAX_PLACEMENTS
+        if len(placements) > max_placements:
+            raise serializers.ValidationError(
+                f"At most {max_placements} placements are allowed"
+            )
+
+        div_ids = [placement["div_id"] for placement in placements]
+        if len(div_ids) != len(set(div_ids)):
+            raise serializers.ValidationError("Placement div_ids must be unique")
+
+        return placements
 
 
 class PublisherSerializer(serializers.HyperlinkedModelSerializer):

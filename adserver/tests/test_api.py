@@ -928,6 +928,226 @@ class AdDecisionApiTests(BaseApiTest):
             self.assertDictEqual(resp.json(), {})
 
 
+class AdDecisionsApiTests(BaseApiTest):
+    """Tests for the batch decision API (one ad per slot, no duplicate flight)."""
+
+    def setUp(self):
+        super().setUp()
+        self.url = reverse("api:decisions")
+        self.publisher.allow_multiple_placements = True
+        self.publisher.save()
+
+        self.flight2 = get(
+            Flight, live=True, campaign=self.campaign, sold_clicks=1000, cpc=1.0
+        )
+        self.ad2 = get(
+            Advertisement,
+            slug="ad2-slug",
+            name="ad2",
+            link="http://example.com",
+            image=None,
+            live=True,
+            flight=self.flight2,
+        )
+        self.ad2.ad_types.add(self.ad_type)
+
+        self.query_params = {
+            "publisher": self.publisher.slug,
+            "div_ids": "a|b",
+            "ad_types": f"{self.ad_type.slug}|{self.ad_type.slug}",
+        }
+        self.data = {
+            "publisher": self.publisher.slug,
+            "placements": [
+                {"div_id": "a", "ad_type": self.ad_type.slug},
+                {"div_id": "b", "ad_type": self.ad_type.slug},
+            ],
+            "user_ua": self.user_agent,
+            "user_ip": self.ip_address,
+        }
+
+    def decisions(self, resp):
+        self.assertEqual(resp.status_code, 200, resp.content)
+        return resp.json()["decisions"]
+
+    def flight_id(self, item):
+        return Advertisement.objects.get(slug=item["id"]).flight_id
+
+    def test_two_slots_two_flights(self):
+        for _ in range(10):
+            items = self.decisions(self.client.get(self.url, self.query_params))
+            self.assertEqual([item["div_id"] for item in items], ["a", "b"])
+            self.assertIn("id", items[0])
+            self.assertIn("id", items[1])
+            self.assertNotEqual(self.flight_id(items[0]), self.flight_id(items[1]))
+
+    def test_post_two_slots(self):
+        for _ in range(10):
+            items = self.decisions(
+                self.client.post(
+                    self.url, json.dumps(self.data), content_type="application/json"
+                )
+            )
+            self.assertEqual([item["div_id"] for item in items], ["a", "b"])
+            self.assertNotEqual(self.flight_id(items[0]), self.flight_id(items[1]))
+
+    def test_fallback_other_creative_same_flight(self):
+        self.flight2.live = False
+        self.flight2.save()
+        ad3 = get(
+            Advertisement,
+            slug="ad3-slug",
+            name="ad3",
+            link="http://example.com",
+            image=None,
+            live=True,
+            flight=self.flight,
+        )
+        ad3.ad_types.add(self.ad_type)
+
+        for _ in range(10):
+            items = self.decisions(self.client.get(self.url, self.query_params))
+            self.assertIn("id", items[0])
+            self.assertIn("id", items[1])
+            self.assertNotEqual(items[0]["id"], items[1]["id"])
+            self.assertEqual(self.flight_id(items[0]), self.flight_id(items[1]))
+
+    def test_fallback_no_creative_left(self):
+        self.flight2.live = False
+        self.flight2.save()
+
+        items = self.decisions(self.client.get(self.url, self.query_params))
+        self.assertEqual(items[0]["id"], "ad-slug")
+        self.assertEqual(items[1], {"div_id": "b"})
+        self.assertEqual(
+            Offer.objects.filter(div_id="b", advertisement=None).count(), 1
+        )
+        self.assertEqual(
+            Offer.objects.filter(div_id="a").exclude(advertisement=None).count(), 1
+        )
+
+    def test_offers_per_slot(self):
+        items = self.decisions(self.client.get(self.url, self.query_params))
+        self.assertEqual(Offer.objects.count(), 2)
+        for item in items:
+            offer = Offer.objects.get(div_id=item["div_id"])
+            self.assertEqual(offer.advertisement.slug, item["id"])
+
+    def test_multiple_placements_not_allowed(self):
+        self.publisher.allow_multiple_placements = False
+        self.publisher.save()
+
+        items = self.decisions(self.client.get(self.url, self.query_params))
+        self.assertIn("id", items[0])
+        self.assertEqual(items[1], {"div_id": "b"})
+
+    def test_validation(self):
+        resp = self.client.get(self.url, {"publisher": self.publisher.slug})
+        self.assertEqual(resp.status_code, 400)
+
+        params = self.query_params.copy()
+        params["div_ids"] = "a|a"
+        resp = self.client.get(self.url, params)
+        self.assertEqual(resp.status_code, 400)
+
+        with override_settings(ADSERVER_DECISIONS_MAX_PLACEMENTS=2):
+            params = self.query_params.copy()
+            params["div_ids"] = "a|b|c"
+            params["ad_types"] = "|".join([self.ad_type.slug] * 3)
+            resp = self.client.get(self.url, params)
+            self.assertEqual(resp.status_code, 400)
+
+            resp = self.client.get(self.url, self.query_params)
+            self.assertEqual(resp.status_code, 200)
+
+    def test_unauth_permissions(self):
+        resp = self.unauth_client.get(self.url, self.query_params)
+        self.assertEqual(resp.status_code, 401)
+
+        self.publisher.unauthed_ad_decisions = True
+        self.publisher.save()
+
+        items = self.decisions(self.unauth_client.get(self.url, self.query_params))
+        self.assertEqual(len(items), 2)
+
+    def test_jsonp(self):
+        params = self.query_params.copy()
+        params["format"] = "jsonp"
+        params["callback"] = "cb"
+        resp = self.client.get(self.url, params)
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertTrue(resp.content.startswith(b"cb("), resp.content[:20])
+        self.assertIn(b'"decisions"', resp.content)
+
+    def test_sticky_cache_ignored(self):
+        self.publisher.cache_ads = True
+        self.publisher.save()
+
+        with override_settings(ADSERVER_STICKY_DECISION_DURATION=5):
+            items1 = self.decisions(self.client.get(self.url, self.query_params))
+            items2 = self.decisions(self.client.get(self.url, self.query_params))
+
+        for items in (items1, items2):
+            self.assertNotEqual(self.flight_id(items[0]), self.flight_id(items[1]))
+        self.assertNotEqual(items1[0]["nonce"], items2[0]["nonce"])
+        cache.clear()
+
+    def test_campaign_type_fall_through(self):
+        self.campaign.campaign_type = PAID_CAMPAIGN
+        self.campaign.save()
+        self.flight2.campaign = get(
+            Campaign,
+            campaign_type=HOUSE_CAMPAIGN,
+            advertiser=self.advertiser1,
+            publisher_groups=[self.publisher_group],
+        )
+        self.flight2.save()
+
+        for _ in range(10):
+            items = self.decisions(self.client.get(self.url, self.query_params))
+            self.assertEqual(items[0]["id"], "ad-slug")
+            self.assertEqual(items[1]["id"], "ad2-slug")
+
+    def test_takeover_flight(self):
+        self.flight2.takeover = True
+        self.flight2.save()
+
+        for _ in range(10):
+            items = self.decisions(self.client.get(self.url, self.query_params))
+            self.assertEqual(items[0]["id"], "ad2-slug")
+            self.assertEqual(items[1]["id"], "ad-slug")
+
+    def test_mixed_ad_types(self):
+        get(AdType, slug="y")
+        params = self.query_params.copy()
+        params["ad_types"] = f"{self.ad_type.slug}|y"
+
+        items = self.decisions(self.client.get(self.url, params))
+        self.assertIn("id", items[0])
+        self.assertEqual(items[1], {"div_id": "b"})
+
+    @override_settings(
+        CORS_ALLOW_ALL_ORIGINS=False,
+        CORS_ALLOWED_ORIGINS=["https://www.example.com"],
+    )
+    def test_cors_headers(self):
+        self.publisher.unauthed_ad_decisions = True
+        self.publisher.save()
+
+        resp = self.unauth_client.get(
+            self.url, self.query_params, headers={"origin": "https://www.example.com"}
+        )
+        self.assertEqual(resp.status_code, 200, resp.content)
+        self.assertEqual(
+            resp.headers["Access-Control-Allow-Origin"], "https://www.example.com"
+        )
+
+        resp = self.unauth_client.get(
+            self.url, self.query_params, headers={"origin": "https://evil.example.com"}
+        )
+        self.assertNotIn("Access-Control-Allow-Origin", resp.headers)
+
+
 class AdvertiserApiTests(BaseApiTest):
     def setUp(self):
         super().setUp()

@@ -4,6 +4,7 @@ from django.conf import settings
 from django.urls import path
 from rest_framework import routers
 
+from .views import AdDecisionsView
 from .views import AdDecisionView
 from .views import AdvertisementViewSet
 from .views import AdvertiserViewSet
@@ -15,6 +16,7 @@ app_name = "api"
 
 urlpatterns = [
     path(r"decision/", AdDecisionView.as_view(), name="decision"),
+    path(r"decisions/", AdDecisionsView.as_view(), name="decisions"),
     # The flight/advertisement API paths match the URL structure of the advertiser dashboard.
     # These viewsets are wired manually because they're nested under the advertiser
     # which the router can't do: any extra @actions on them must also be added here.

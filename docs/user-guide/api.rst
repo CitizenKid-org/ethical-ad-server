@@ -29,6 +29,12 @@ Ad decision
 .. autoclass:: adserver.api.views.AdDecisionView
 
 
+Batch ad decisions
+------------------
+
+.. autoclass:: adserver.api.views.AdDecisionsView
+
+
 Publisher APIs
 --------------
 

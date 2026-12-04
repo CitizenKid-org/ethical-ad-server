@@ -477,7 +477,7 @@ SLACK_FAIL_SILENTLY = env.bool("SLACK_FAIL_SILENTLY", default=True)
 CORS_ALLOW_ALL_ORIGINS = env.bool("CORS_ALLOW_ALL_ORIGINS", default=True)
 CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", default=[])
 CORS_ALLOW_HEADERS = ["*"]
-CORS_URLS_REGEX = r"^/api/v1/(decision|similar-.*)/$"
+CORS_URLS_REGEX = r"^/api/v1/(decisions?|similar-.*)/$"
 
 
 # Metabase
@@ -568,6 +568,12 @@ ADSERVER_OFFERS_LOCAL_PATH = env("ADSERVER_OFFERS_LOCAL_PATH", default=MEDIA_ROO
 ADSERVER_DECISION_BACKEND = env(
     "ADSERVER_DECISION_BACKEND",
     default="adserver.decisionengine.backends.ProbabilisticFlightBackend",
+)
+
+# Maximum number of slots in one batch decision request (/api/v1/decisions/)
+# Each slot is a full ad decision, so this bounds the work done per request
+ADSERVER_DECISIONS_MAX_PLACEMENTS = env.int(
+    "ADSERVER_DECISIONS_MAX_PLACEMENTS", default=10
 )
 
 # Keep total_views/total_clicks up to date on publisher house flights
