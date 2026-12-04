@@ -21,6 +21,7 @@ from .. import utils as adserver_utils
 from ..api.permissions import AdDecisionPermission
 from ..api.permissions import AdvertiserPermission
 from ..api.permissions import PublisherPermission
+from ..api.views import AdDecisionsView
 from ..constants import CLICKS
 from ..constants import COMMUNITY_CAMPAIGN
 from ..constants import HOUSE_CAMPAIGN
@@ -1033,6 +1034,29 @@ class AdDecisionsApiTests(BaseApiTest):
             offer = Offer.objects.get(div_id=item["div_id"])
             self.assertEqual(offer.advertisement.slug, item["id"])
 
+    def test_each_slot_recorded_in_its_own_transaction(self):
+        # Slots must be recorded like separate requests: one short transaction each.
+        # A single request-wide transaction holds several AdImpression row locks
+        # at once, which deadlocks concurrent batch requests on PostgreSQL.
+        original = AdDecisionsView._prepare_response
+        recorded = []
+
+        def failing_second_slot(view, *args, **kwargs):
+            recorded.append(kwargs["placement"]["div_id"])
+            if len(recorded) == 2:
+                raise RuntimeError("recording slot b failed")
+            return original(view, *args, **kwargs)
+
+        with mock.patch.object(
+            AdDecisionsView, "_prepare_response", failing_second_slot
+        ):
+            with self.assertRaises(RuntimeError):
+                self.client.get(self.url, self.query_params)
+
+        # Slot a was committed before slot b failed
+        self.assertEqual(Offer.objects.filter(div_id="a").count(), 1)
+        self.assertEqual(Offer.objects.filter(div_id="b").count(), 0)
+
     def test_multiple_placements_not_allowed(self):
         self.publisher.allow_multiple_placements = False
         self.publisher.save()
@@ -1060,10 +1084,14 @@ class AdDecisionsApiTests(BaseApiTest):
             resp = self.client.get(self.url, self.query_params)
             self.assertEqual(resp.status_code, 200)
 
-    def test_unauth_permissions(self):
+    # The batch view runs outside the request transaction. On an API error,
+    # DRF marks any open atomic block for rollback, which here is the test's own
+    # transaction, so nothing can be queried after a 401 in the same test.
+    def test_unauth_permissions_denied(self):
         resp = self.unauth_client.get(self.url, self.query_params)
         self.assertEqual(resp.status_code, 401)
 
+    def test_unauth_permissions_allowed(self):
         self.publisher.unauthed_ad_decisions = True
         self.publisher.save()
 
