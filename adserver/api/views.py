@@ -5,6 +5,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import status
 from rest_framework import viewsets
@@ -477,6 +478,17 @@ class AdDecisionsView(AdDecisionView):
     can be requested at once.
     """
 
+    @classmethod
+    def as_view(cls, **initkwargs):
+        """
+        Opt out of the request-wide transaction (``ATOMIC_REQUESTS``).
+
+        Each slot is recorded in its own short transaction instead, like a single
+        decision request. One transaction for the whole batch would hold several
+        ``AdImpression`` row locks at once and deadlock concurrent batch requests.
+        """
+        return transaction.non_atomic_requests(super().as_view(**initkwargs))
+
     def get(self, request):
         """
         Batch decision API called via GET.
@@ -551,18 +563,20 @@ class AdDecisionsView(AdDecisionView):
                 used_flight_ids.add(ad.flight_id)
                 used_ad_ids.add(ad.pk)
 
-            result = self._prepare_response(
-                ad=ad,
-                placement=slot,
-                publisher=options["publisher"],
-                # Combined publisher/user/analyzer keywords for this slot
-                keywords=backend.keywords,
-                url=options["url"],
-                forced=options["forced"],
-                paid_eligible=options["paid_eligible"],
-                rotations=options["rotations"],
-                sticky=False,
-            )
+            # Record each slot in its own transaction (see `as_view`)
+            with transaction.atomic():
+                result = self._prepare_response(
+                    ad=ad,
+                    placement=slot,
+                    publisher=options["publisher"],
+                    # Combined publisher/user/analyzer keywords for this slot
+                    keywords=backend.keywords,
+                    url=options["url"],
+                    forced=options["forced"],
+                    paid_eligible=options["paid_eligible"],
+                    rotations=options["rotations"],
+                    sticky=False,
+                )
             decisions.append(result or {"div_id": slot["div_id"]})
 
         return Response({"decisions": decisions})
