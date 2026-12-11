@@ -21,7 +21,7 @@ There are a few required environment variables and the server will not start wit
 * :ref:`install/configuration:DATABASE_URL`
 * :ref:`install/configuration:REDIS_URL`
 * :ref:`install/configuration:SECRET_KEY`
-* :ref:`install/configuration:SENDGRID_API_KEY`
+* :ref:`install/configuration:SENDGRID_API_KEY` (unless :ref:`install/configuration:EMAIL_BACKEND` is set to another backend)
 
 
 ADSERVER_ADMIN_URL
@@ -185,6 +185,13 @@ This setting will adjust Django's ``ALLOWED_HOSTS`` setting.
 Set this to the host you are using (eg. ``server.ethicalads.io,server2.ethicalads.io``).
 
 
+BREVO_API_KEY
+~~~~~~~~~~~~~
+
+Set this to your Brevo API key (v3) to send email through Brevo.
+Required when :ref:`install/configuration:EMAIL_BACKEND` is ``anymail.backends.brevo.EmailBackend``.
+
+
 DATABASE_URL
 ~~~~~~~~~~~~
 
@@ -210,6 +217,18 @@ Adjusts Django's ``DEFAULT_FILE_STORAGE`` setting.
 Defaults to ``storages.backends.azure_storage.AzureStorage`` which
 can be used to storage uploaded ad images in Azure.
 See Django's :doc:`storage documentation <django:ref/files/storage>` for details.
+
+
+EMAIL_BACKEND
+~~~~~~~~~~~~~
+
+Adjusts Django's ``EMAIL_BACKEND`` setting.
+Defaults to ``anymail.backends.sendgrid.EmailBackend``,
+which requires :ref:`install/configuration:SENDGRID_API_KEY`.
+Set it to ``anymail.backends.brevo.EmailBackend`` to send through Brevo
+(requires :ref:`install/configuration:BREVO_API_KEY`),
+or to ``django.core.mail.backends.console.EmailBackend`` to only log emails.
+See Django's :doc:`email documentation <django:topics/email>` for details.
 
 
 ENFORCE_HOST
@@ -252,6 +271,14 @@ SENDGRID_API_KEY
 ~~~~~~~~~~~~~~~~
 
 Set this to your Sendgrid API key to enable sending email through Sendgrid.
+
+
+SERVER_EMAIL
+~~~~~~~~~~~~
+
+The address emails are sent from (also used as ``DEFAULT_FROM_EMAIL``).
+Defaults to ``noreply@example.com``.
+Set it to a sender address your email provider has verified.
 
 
 STRIPE_SECRET_KEY
