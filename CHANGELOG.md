@@ -9,6 +9,10 @@ are based on.
 
 ### Removed
 
+- `.clever.json` is no longer versioned (now in `.gitignore`): it holds the
+  Clever Cloud app and organization IDs, and each checkout links its apps with
+  `clever link <app_id> --alias <alias>`.
+
 - The `AWS_S3_ENDPOINT_URL`, `AWS_S3_REGION_NAME` and `AWS_S3_ADDRESSING_STYLE`
   settings. boto3 already reads `AWS_ENDPOINT_URL_S3` and `AWS_DEFAULT_REGION`
   from the environment and switches to path-style addressing for a custom

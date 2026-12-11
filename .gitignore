@@ -97,3 +97,6 @@ geoip/*
 trainingset-urls-cache.sqlite
 /machine_learning_experiments/assets/*.json
 .venv/
+
+# Clever Cloud app links (app and org IDs), local to each checkout
+.clever.json
