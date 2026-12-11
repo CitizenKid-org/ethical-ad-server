@@ -21,7 +21,6 @@ There are a few required environment variables and the server will not start wit
 * :ref:`install/configuration:DATABASE_URL`
 * :ref:`install/configuration:REDIS_URL`
 * :ref:`install/configuration:SECRET_KEY`
-* :ref:`install/configuration:SENDGRID_API_KEY` (unless :ref:`install/configuration:EMAIL_BACKEND` is set to another backend)
 
 
 ADSERVER_ADMIN_URL
@@ -185,11 +184,20 @@ This setting will adjust Django's ``ALLOWED_HOSTS`` setting.
 Set this to the host you are using (eg. ``server.ethicalads.io,server2.ethicalads.io``).
 
 
-BREVO_API_KEY
-~~~~~~~~~~~~~
+ANYMAIL_*
+~~~~~~~~~
 
-Set this to your Brevo API key (v3) to send email through Brevo.
-Required when :ref:`install/configuration:EMAIL_BACKEND` is ``anymail.backends.brevo.EmailBackend``.
+Settings for the email service provider used through
+`anymail <https://anymail.dev/en/stable/esps/>`_.
+Every ``ANYMAIL_<NAME>`` environment variable becomes ``ANYMAIL["<NAME>"]``,
+so any provider and any of its settings can be configured
+without code changes. For example:
+
+* Brevo: ``ANYMAIL_BREVO_API_KEY``
+* SendGrid: ``ANYMAIL_SENDGRID_API_KEY``
+* Mailgun: ``ANYMAIL_MAILGUN_API_KEY`` and ``ANYMAIL_MAILGUN_SENDER_DOMAIN``
+
+The provider itself is selected with :ref:`install/configuration:EMAIL_BACKEND`.
 
 
 DATABASE_URL
@@ -223,10 +231,10 @@ EMAIL_BACKEND
 ~~~~~~~~~~~~~
 
 Adjusts Django's ``EMAIL_BACKEND`` setting.
-Defaults to ``anymail.backends.sendgrid.EmailBackend``,
-which requires :ref:`install/configuration:SENDGRID_API_KEY`.
-Set it to ``anymail.backends.brevo.EmailBackend`` to send through Brevo
-(requires :ref:`install/configuration:BREVO_API_KEY`),
+Defaults to ``anymail.backends.sendgrid.EmailBackend``.
+Set it to the anymail backend of your provider
+(eg. ``anymail.backends.brevo.EmailBackend``)
+and its settings with :ref:`install/configuration:ANYMAIL_*`,
 or to ``django.core.mail.backends.console.EmailBackend`` to only log emails.
 See Django's :doc:`email documentation <django:topics/email>` for details.
 
@@ -265,12 +273,6 @@ There are a few implications to changing this setting in a production deployment
 
 * All sessions will be invalidated (everyone gets logged out)
 * Password reset tokens are invalidated
-
-
-SENDGRID_API_KEY
-~~~~~~~~~~~~~~~~
-
-Set this to your Sendgrid API key to enable sending email through Sendgrid.
 
 
 SERVER_EMAIL

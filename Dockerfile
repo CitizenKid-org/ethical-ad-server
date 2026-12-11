@@ -92,7 +92,7 @@ COPY --from=frontend --chown=adserver:adserver /build/assets/dist /app/assets/di
 RUN chmod +x /app/deploy/entrypoint.sh
 
 # collectstatic needs the production settings to import, and those settings
-# require SECRET_KEY / ALLOWED_HOSTS / DATABASE_URL / REDIS_URL / SENDGRID_API_KEY.
+# require SECRET_KEY / ALLOWED_HOSTS / DATABASE_URL / REDIS_URL.
 # The values below exist only for the duration of this layer; nothing connects
 # to a database or a broker. File storage is forced to the local filesystem so
 # the default Azure backend isn't instantiated at build time.
@@ -100,7 +100,6 @@ RUN SECRET_KEY=build-time-only \
     ALLOWED_HOSTS=localhost \
     DATABASE_URL=sqlite:///build.sqlite3 \
     REDIS_URL=redis://localhost:6379/0 \
-    SENDGRID_API_KEY=build-time-only \
     DEFAULT_FILE_STORAGE=django.core.files.storage.FileSystemStorage \
     DATA_STORAGE=django.core.files.storage.FileSystemStorage \
     python manage.py collectstatic --noinput --clear \

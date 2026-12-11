@@ -9,10 +9,10 @@ Only a few environment variables are required:
 - ALLOWED_HOSTS
 - REDIS_URL
 - DATABASE_URL
-- SENDGRID_API_KEY
 """
 
 import logging
+import os
 import socket
 import ssl
 
@@ -134,9 +134,13 @@ INSTALLED_APPS += ["anymail"]
 # Defaults to SendGrid, but any Django or anymail backend can be set instead
 # (eg. Brevo, Mailjet, SES, or the console backend before a provider is chosen).
 EMAIL_BACKEND = env("EMAIL_BACKEND", default="anymail.backends.sendgrid.EmailBackend")
+# Every ANYMAIL_<NAME> environment variable becomes ANYMAIL["<NAME>"]
+# (eg. ANYMAIL_BREVO_API_KEY, ANYMAIL_SENDGRID_API_KEY, ANYMAIL_MAILGUN_SENDER_DOMAIN)
+# so any anymail ESP can be configured without changing this file
 ANYMAIL = {
-    "SENDGRID_API_KEY": env("SENDGRID_API_KEY", default=""),
-    "BREVO_API_KEY": env("BREVO_API_KEY", default=""),
+    name.removeprefix("ANYMAIL_"): value
+    for name, value in os.environ.items()
+    if name.startswith("ANYMAIL_")
 }
 
 
