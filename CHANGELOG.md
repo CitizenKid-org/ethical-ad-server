@@ -7,6 +7,13 @@ are based on.
 
 ## [Unreleased]
 
+### Changed
+
+- Email provider settings come from `ANYMAIL_<NAME>` environment variables, each
+  passed to anymail as `ANYMAIL["<NAME>"]`, so any provider (Brevo, SendGrid,
+  Mailgun...) is configured without code changes. `SENDGRID_API_KEY` is replaced
+  by `ANYMAIL_SENDGRID_API_KEY`.
+
 ### Removed
 
 - `.clever.json` is no longer versioned (now in `.gitignore`): it holds the
