@@ -57,6 +57,11 @@ clever addon create cellar-addon     "$ADDON_CELLAR" --plan "$PLAN_CELLAR" --reg
 #
 # All three are Docker applications built from the same root Dockerfile; they
 # differ only by the PROCESS_TYPE set further down.
+#
+# `clever create` records each app under its alias in .clever.json, which is
+# local to the checkout and not versioned. In a fresh checkout of an existing
+# setup, link the apps again instead:
+#   clever link <app_id> --alias web    (likewise for worker and migrate)
 # ---------------------------------------------------------------------------
 
 clever create --type docker "$APP_WEB"    --alias web    --region "$REGION" --org "$ORG"
